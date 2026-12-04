@@ -22,7 +22,10 @@ export const defaultAutoLocales = ['zh-CN', 'en-US'];
 export function recognitionPlan(settings = {}) {
   const locale = settings.locale ?? defaultLocale;
   if (locale !== 'auto') return { label: locale, locales: [locale] };
-  return { label: 'auto', locales: settings.autoLocales ?? defaultAutoLocales };
+  const locales = settings.autoLocales ?? defaultAutoLocales;
+  // With only one language chosen, Auto is just that language.
+  if (locales.length === 1) return { label: locales[0], locales };
+  return { label: 'auto', locales };
 }
 
 export const defaultWeights = {
