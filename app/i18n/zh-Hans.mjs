@@ -254,7 +254,8 @@ export default {
   'Choose meeting app': '选择会议应用',
   'Choose at least one meeting with notes or a transcript.': '请至少选择一个有笔记或转写的会议。',
   'Choose the full path to the claude program.': '请选择 claude 程序的完整路径。',
-  'Choose two different languages for Auto.': '请为“自动”选择两种不同的语言。',
+  'Choose one or two different languages for Auto.': '请为“自动”选择一种或两种不同的语言。',
+  None: '无',
   'Claude Code did not respond in time.': 'Claude Code 没有及时响应。',
   'Claude Code is installed. Sign in once to use your plan.':
     '已安装 Claude Code。登录一次即可使用你的订阅。',
@@ -573,7 +574,7 @@ export default {
   'Paste what was said…': '粘贴会上说的内容…',
   'Pause recording': '暂停播放',
   'Pending registration': '等待注册',
-  'Pick the two languages your meetings use.': '选择会议中使用的两种语言。',
+  'Pick the languages your meetings use. The second is optional.': '选择会议中使用的语言。第二种为可选。',
   'Play recording': '播放录音',
   'Playback position': '播放位置',
   'Previous summaries': '以前的摘要',

@@ -265,8 +265,9 @@ test('settings validate device, echo cancellation, and widened BCP-47 locales', 
   // Auto picks between two different languages; installing a language never accepts 'auto'.
   store.setting('locale', 'auto');
   store.setting('autoLocales', ['zh-CN', 'en-US']);
-  for (const pair of [['zh-CN'], ['zh-CN', 'zh-CN'], ['zh-CN', 'english'], 'zh-CN,en-US'])
-    assert.throws(() => store.setting('autoLocales', pair), /two different languages|recognition/);
+  store.setting('autoLocales', ['en-US']);
+  for (const pair of [[], ['zh-CN', 'en-US', 'ja-JP'], ['zh-CN', 'zh-CN'], ['zh-CN', 'english'], 'zh-CN,en-US'])
+    assert.throws(() => store.setting('autoLocales', pair), /different languages|recognition/);
   assert.throws(() => validateLocale('auto'), /Invalid recognition language/);
   for (const value of [null, 'CoreAudio:USB-123']) store.setting('inputDevice', value);
   for (const value of ['', 42, 'a\n', 'x'.repeat(1001)])
