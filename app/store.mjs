@@ -1018,14 +1018,8 @@ export function validateSetting(key, value) {
     // 'auto' picks between the two `autoLocales` sentence by sentence.
     if (value !== 'auto') validateLocale(value);
   } else if (key === 'autoLocales') {
-    // One language is allowed; the second is optional.
-    if (
-      !Array.isArray(value) ||
-      !value.length ||
-      value.length > 2 ||
-      value[0] === value[1]
-    )
-      throw new Error('Choose one or two different languages for Auto.');
+    if (!Array.isArray(value) || value.length !== 2 || value[0] === value[1])
+      throw new Error('Choose two different languages for Auto.');
     value.forEach(validateLocale);
   } else if (key === 'uiLanguage') {
     if (!['system', 'en', 'zh-Hans'].includes(value))

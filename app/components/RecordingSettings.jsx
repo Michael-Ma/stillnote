@@ -173,26 +173,23 @@ export function RecordingSettings({ settings, setting, guard, call, subscribe })
             <div className="setting-row">
               <div>
                 <span id="auto-languages">{t('Listen for')}</span>
-                <small>{t('Pick the languages your meetings use. The second is optional.')}</small>
+                <small>{t('Pick the two languages your meetings use.')}</small>
               </div>
               <div className="auto-languages" role="group" aria-labelledby="auto-languages">
-                {[autoLocales[0], autoLocales[1] ?? ''].map((code, index) => (
+                {autoLocales.map((code, index) => (
                   <select
                     key={index}
                     aria-label={index ? t('Second language') : t('First language')}
                     value={code}
                     disabled={!!download}
                     onChange={(e) => {
-                      const value = e.target.value;
-                      const next = [autoLocales[0], autoLocales[1] ?? ''];
+                      const next = [...autoLocales];
                       // Picking the other slot's language swaps the two.
-                      if (value && next[1 - index] === value) next[1 - index] = next[index];
-                      next[index] = value;
-                      // A cleared first slot hands over to the second; None only applies to the second.
-                      guard(() => setting('autoLocales', next.filter(Boolean)));
+                      if (next[1 - index] === e.target.value) next[1 - index] = next[index];
+                      next[index] = e.target.value;
+                      guard(() => setting('autoLocales', next));
                     }}
                   >
-                    {index === 1 && <option value="">{t('None')}</option>}
                     {options.map((option) => (
                       <option key={option.locale} value={option.locale}>
                         {option.installed
