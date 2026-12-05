@@ -50,6 +50,10 @@ export class Harness {
       existsSync(join(this.dataDir, 'adapter-auth-ready.json')),
       'Synthetic authentication was not injected. Refusing account operations.',
     );
+    // A new notebook picks its meeting language (en-US here) once the helper lists languages.
+    // Waiting keeps a recording started right away from racing that choice.
+    if (!this.launched) await this.waitForState((s) => s.settings.locale !== 'auto');
+    this.launched = true;
     return this.page;
   }
   async call(name, ...args) {
