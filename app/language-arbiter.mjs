@@ -25,61 +25,6 @@ export function recognitionPlan(settings = {}) {
   return { label: 'auto', locales: settings.autoLocales ?? defaultAutoLocales };
 }
 
-// The meeting language picker edits a list of one or two languages. One is stored as a fixed
-// `locale`; two are Auto with that pair. Live capture runs at most two transcribers per source.
-export const maxMeetingLanguages = 2;
-
-export const meetingLanguages = (settings = {}) => [...recognitionPlan(settings).locales];
-
-// Sets row `index` to `code`; `index === list.length` adds a row. Picking the other row's language
-// swaps the two, and adding a language already in the list changes nothing.
-export function chooseLanguage(list, index, code) {
-  if (!code || index < 0 || index > list.length || index >= maxMeetingLanguages) return list;
-  const other = list.indexOf(code);
-  if (index === list.length) return other === -1 ? [...list, code] : list;
-  if (other === index) return list;
-  const next = [...list];
-  if (other !== -1) next[other] = next[index];
-  next[index] = code;
-  return next;
-}
-
-export const removeLanguage = (list, index) =>
-  list.length > 1 ? list.filter((_, i) => i !== index) : list;
-
-// The settings writes for a list, in order. The pair is stored before `locale` becomes 'auto', so
-// stopping between the two writes leaves the previous language in use.
-export const languageWrites = (list) =>
-  list.length === 1
-    ? [['locale', list[0]]]
-    : [
-        ['autoLocales', [...list]],
-        ['locale', 'auto'],
-      ];
-
-// A new notebook's language: the first of the Mac's languages that has a transcriber, in the Mac's
-// region, else that language's usual region ("en" → en-US, "zh-Hant" → zh-TW), else any region of
-// it; failing all of them English, or whatever this Mac can transcribe. Null when nothing can.
-export function defaultMeetingLocale(systemLanguages = [], supported = []) {
-  const available = new Set(supported);
-  for (const tag of systemLanguages) {
-    let full, usual;
-    try {
-      full = new Intl.Locale(tag).maximize();
-      usual = new Intl.Locale(
-        full.script ? `${full.language}-${full.script}` : full.language,
-      ).maximize();
-    } catch {
-      continue;
-    }
-    for (const code of [`${full.language}-${full.region}`, `${full.language}-${usual.region}`])
-      if (available.has(code)) return code;
-    const any = supported.find((code) => code.split('-')[0] === full.language);
-    if (any) return any;
-  }
-  return available.has('en-US') ? 'en-US' : (supported[0] ?? null);
-}
-
 export const defaultWeights = {
   coverage: 0.25, // per unit of coverage behind the best candidate
   latinInChinese: 0.3, // a Chinese model writing mostly Latin was hearing English

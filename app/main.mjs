@@ -78,12 +78,7 @@ import { ClaudeCode } from './providers/claude-code.mjs';
 import { enhanceInstructions, enhanceRequest } from './enhance.mjs';
 import { todoScanner } from './todo-scanner.mjs';
 import { backfillIds } from './todos.mjs';
-import {
-  arbitrateOffline,
-  createLiveArbiter,
-  defaultMeetingLocale,
-  recognitionPlan,
-} from './language-arbiter.mjs';
+import { arbitrateOffline, createLiveArbiter, recognitionPlan } from './language-arbiter.mjs';
 import { createEchoFilter, defaultEcho, suppressEcho } from './echo.mjs';
 import { meetingEndDetector, sustainedSound, trailingCut } from './meeting-end.mjs';
 import { resolveLanguage, translator } from './i18n/index.mjs';
@@ -1421,17 +1416,6 @@ if (!app.requestSingleInstanceLock()) {
         return { engine, supported, installed };
       };
       register('languages', languages);
-      // A new notebook starts in the Mac's language once the helper says which ones it can
-      // transcribe. Until then, or if it cannot say, it stays on Auto and the next launch asks again.
-      if (!store.hasSetting('locale'))
-        languages()
-          .then(({ supported }) => {
-            const locale = defaultMeetingLocale(systemLanguages(), supported);
-            // A language the user picked meanwhile wins.
-            if (!locale || store.hasSetting('locale')) return;
-            emit({ type: 'settings', settings: store.setting('locale', locale) });
-          })
-          .catch((error) => console.error('Could not choose a meeting language:', error.message));
       register('install-language', async (locale) => {
         validateLocale(locale);
         if (installingLanguage) throw new Error('A language installation is already in progress.');

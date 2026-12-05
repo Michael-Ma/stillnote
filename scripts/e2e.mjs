@@ -8,7 +8,6 @@ import { images } from '../tests/e2e/images.mjs';
 import { capture, captureScenario } from '../tests/e2e/capture.mjs';
 import { ai, aiScenario } from '../tests/e2e/ai.mjs';
 import { managedClaude, managedClaudeScenario } from '../tests/e2e/managed-claude.mjs';
-import { meetingLanguages, meetingLanguagesScenario } from '../tests/e2e/meeting-languages.mjs';
 import { todos, todosScenario } from '../tests/e2e/todos.mjs';
 import { recovery } from '../tests/e2e/recovery.mjs';
 import { language, languageScenario } from '../tests/e2e/language.mjs';
@@ -26,7 +25,7 @@ const option = (name) => {
 };
 if (args.includes('--help')) {
   console.log(
-    'Usage: node scripts/e2e.mjs [--suite notebook|images|capture|meeting-languages|ai|managed-claude|todos|recovery|reminders|calls|language|meeting-end|all] [--no-build] [--output path]\nRuns deterministic Electron E2E tests with synthetic audio and AI. No real account or device is used.',
+    'Usage: node scripts/e2e.mjs [--suite notebook|images|capture|ai|managed-claude|todos|recovery|reminders|calls|language|meeting-end|all] [--no-build] [--output path]\nRuns deterministic Electron E2E tests with synthetic audio and AI. No real account or device is used.',
   );
   process.exit(0);
 }
@@ -223,17 +222,6 @@ const suites = {
       'rough notes preserved',
       'cited chat',
       'summary/chat restart persistence',
-    ],
-  },
-  'meeting-languages': {
-    run: meetingLanguages,
-    scenario: meetingLanguagesScenario,
-    checks: [
-      'a new notebook starts with one language, the Mac language',
-      'Add language waits for a pick; Cancel changes nothing',
-      'a second language turns on Auto; two at most; rows swap',
-      'recording uses both languages, then one after removing',
-      'the picker in Chinese',
     ],
   },
   'managed-claude': {

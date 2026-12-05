@@ -1,13 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
 import { cleanError, echoCancellationValue, languageName, languageOptions } from '../format.mjs';
-import {
-  chooseLanguage,
-  languageWrites,
-  maxMeetingLanguages,
-  meetingLanguages,
-  removeLanguage,
-} from '../language-arbiter.mjs';
+import { defaultAutoLocales, defaultLocale } from '../language-arbiter.mjs';
 import { useT } from '../i18n/react.jsx';
 
 // `message` is the translated sentence for a main process without this operation; any other
@@ -22,39 +15,16 @@ export function RecordingSettings({ settings, setting, guard, call, subscribe })
   const [deviceError, setDeviceError] = useState('');
   const [languageError, setLanguageError] = useState('');
   const [download, setDownload] = useState(null);
-  const [adding, setAdding] = useState(false);
   const alive = useRef(false);
   const installing = useRef(null);
-  // One language, or two that Auto picks between sentence by sentence (macOS 26 only).
-  const chosen = meetingLanguages(settings);
-  const two = chosen.length > 1;
-  const canAdd = languages?.engine !== 'legacy' && chosen.length < maxMeetingLanguages;
+  const locale = settings.locale ?? defaultLocale;
+  const auto = locale === 'auto';
+  const autoLocales = settings.autoLocales ?? defaultAutoLocales;
   const options = languageOptions(languages, t.locale);
   const installed = (code) => options.some((o) => o.locale === code && o.installed);
   // The languages this choice needs that are supported here but not downloaded yet.
-  const missing = chosen.filter(
+  const missing = (auto ? autoLocales : [locale]).filter(
     (code) => options.some((o) => o.locale === code) && !installed(code),
-  );
-  const choose = (list) =>
-    guard(async () => {
-      for (const [key, value] of languageWrites(list)) await setting(key, value);
-    });
-  // A language this Mac does not list stays visible as unavailable rather than silently changing.
-  const languageList = (code, without) => (
-    <>
-      {code && !options.some((o) => o.locale === code) && (
-        <option value={code}>{t('{language} · Unavailable', { language: code })}</option>
-      )}
-      {options
-        .filter((option) => option.locale !== without)
-        .map((option) => (
-          <option key={option.locale} value={option.locale}>
-            {option.installed
-              ? t('{language} · Installed', { language: option.name })
-              : option.name}
-          </option>
-        ))}
-    </>
   );
   useEffect(() => {
     alive.current = true;
@@ -152,7 +122,6 @@ export function RecordingSettings({ settings, setting, guard, call, subscribe })
             </div>
             <select
               id="echoCancellation"
-              className="fit"
               value={echoCancellationValue(settings.echoCancellation)}
               onChange={(e) => guard(() => setting('echoCancellation', e.target.value))}
             >
@@ -170,91 +139,73 @@ export function RecordingSettings({ settings, setting, guard, call, subscribe })
         <>
           <div className="setting-row">
             <div>
-              <span id="meeting-languages">
-                {two ? t('Meeting languages') : t('Meeting language')}
-              </span>
+              <label htmlFor="locale">{t('Meeting language')}</label>
               <small>
-                {two
+                {auto
                   ? t(
                       'Each sentence is transcribed in whichever language fits. Uses more processing while recording.',
                     )
                   : t('Transcribed on this Mac.')}
               </small>
             </div>
-            <div className="meeting-languages" role="group" aria-labelledby="meeting-languages">
-              {chosen.map((code, index) => (
-                <div className="meeting-language" key={index}>
+            <select
+              id="locale"
+              value={locale}
+              disabled={!!download}
+              onChange={(e) => guard(() => setting('locale', e.target.value))}
+            >
+              {languages.engine !== 'legacy' && <option value="auto">{t('Auto')}</option>}
+              {!auto && !options.some((o) => o.locale === locale) && (
+                <option value={locale}>
+                  {t('{language} · Unavailable', { language: locale })}
+                </option>
+              )}
+              {options.map((option) => (
+                <option key={option.locale} value={option.locale}>
+                  {option.installed
+                    ? t('{language} · Installed', { language: option.name })
+                    : option.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          {auto && (
+            <div className="setting-row">
+              <div>
+                <span id="auto-languages">{t('Listen for')}</span>
+                <small>{t('Pick the two languages your meetings use.')}</small>
+              </div>
+              <div className="auto-languages" role="group" aria-labelledby="auto-languages">
+                {autoLocales.map((code, index) => (
                   <select
-                    aria-label={
-                      two
-                        ? index
-                          ? t('Second language')
-                          : t('First language')
-                        : t('Meeting language')
-                    }
+                    key={index}
+                    aria-label={index ? t('Second language') : t('First language')}
                     value={code}
                     disabled={!!download}
-                    // Picking the other row's language swaps the two.
-                    onChange={(e) => choose(chooseLanguage(chosen, index, e.target.value))}
+                    onChange={(e) => {
+                      const next = [...autoLocales];
+                      // Picking the other slot's language swaps the two.
+                      if (next[1 - index] === e.target.value) next[1 - index] = next[index];
+                      next[index] = e.target.value;
+                      guard(() => setting('autoLocales', next));
+                    }}
                   >
-                    {languageList(code)}
-                  </select>
-                  {two && (
-                    <button
-                      className="icon-button small"
-                      aria-label={t('Remove {language}', {
-                        language: languageName(code, t.locale),
-                      })}
-                      disabled={!!download}
-                      onClick={() => choose(removeLanguage(chosen, index))}
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
-              ))}
-              {canAdd &&
-                (adding ? (
-                  <div className="meeting-language">
-                    <select
-                      aria-label={t('Second language')}
-                      value=""
-                      autoFocus
-                      disabled={!!download}
-                      onChange={(e) => {
-                        setAdding(false);
-                        choose(chooseLanguage(chosen, chosen.length, e.target.value));
-                      }}
-                    >
-                      <option value="" disabled>
-                        {t('Choose a language')}
+                    {options.map((option) => (
+                      <option key={option.locale} value={option.locale}>
+                        {option.installed
+                          ? t('{language} · Installed', { language: option.name })
+                          : option.name}
                       </option>
-                      {languageList('', chosen[0])}
-                    </select>
-                    <button
-                      className="icon-button small"
-                      aria-label={t('Cancel')}
-                      onClick={() => setAdding(false)}
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    className="text-button"
-                    disabled={!!download}
-                    onClick={() => setAdding(true)}
-                  >
-                    <Plus size={13} aria-hidden="true" />
-                    {t('Add language')}
-                  </button>
+                    ))}
+                  </select>
                 ))}
+              </div>
             </div>
-          </div>
+          )}
           {languages.engine === 'legacy' ? (
             <p className="settings-foot">
               {t(
-                'Languages that work on this Mac: {languages}. Apple Speech (legacy) uses macOS Dictation settings for language setup. A second meeting language needs macOS 26.',
+                'Languages that work on this Mac: {languages}. Apple Speech (legacy) uses macOS Dictation settings for language setup. Auto language needs macOS 26.',
                 {
                   languages: options.map((o) => o.name).join(', ') || t('None available'),
                 },
