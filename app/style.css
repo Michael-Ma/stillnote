@@ -3036,14 +3036,20 @@ dialog.settings-dialog {
   color: var(--faint);
   font-size: var(--text-xs);
 }
-.auto-languages {
-  display: flex;
-  flex-direction: column;
+.setting-row > .meeting-languages {
   gap: 6px;
-  align-items: flex-end;
+  flex: none;
 }
-/* The two Auto languages stack in their own column; the 60% cap below would truncate them. */
-.settings-body .setting-row .auto-languages select {
+.meeting-language {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.meeting-languages > .text-button {
+  justify-self: start;
+}
+/* The meeting languages stack in their own column; the 60% cap below would truncate them. */
+.settings-body .setting-row .meeting-languages select {
   width: 240px;
   max-width: none;
 }
