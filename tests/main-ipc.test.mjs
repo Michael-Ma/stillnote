@@ -90,8 +90,11 @@ async function setup(t, name, sessions, extra = {}) {
   // the ones about Auto switch to it themselves.
   // A new notebook is in Auto until the helper lists its languages, then in the Mac's (en-US here).
   let state = await call('state');
-  for (let i = 0; i < 200 && state.settings.locale === 'auto'; i++) {
-    await new Promise((resolve) => setImmediate(resolve));
+  for (
+    const deadline = Date.now() + 5000;
+    state.settings.locale === 'auto' && Date.now() < deadline;
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
     state = await call('state');
   }
   assert.equal(state.settings.locale, 'en-US');
