@@ -88,8 +88,17 @@ async function setup(t, name, sessions, extra = {}) {
     readFileSync(join(dir, 'adapter-events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   // A new notebook records in Auto. These tests cover capture plumbing in one fixed language;
   // the ones about Auto switch to it themselves.
-  assert.equal((await call('state')).settings.locale, 'auto');
-  await call('setting', 'locale', 'en-US');
+  // A new notebook is in Auto until the helper lists its languages, then in the Mac's (en-US here).
+  let state = await call('state');
+  for (let i = 0; i < 200 && state.settings.locale === 'auto'; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    state = await call('state');
+  }
+  assert.equal(state.settings.locale, 'en-US');
+  assert.ok(
+    win.events.some((event) => event.type === 'settings' && event.settings.locale === 'en-US'),
+    'the window hears about it',
+  );
   return { call, win, events, dir };
 }
 test('main IPC consumes the native contract, bounds chat, and closes after 5 seconds', async (t) => {
