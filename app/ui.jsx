@@ -186,6 +186,7 @@ function App() {
         resetStream();
       }
       if (e.type === 'ai') setData((d) => (d ? { ...d, ai: e.ai } : d));
+      if (e.type === 'settings') setData((d) => (d ? { ...d, settings: e.settings } : d));
       if (e.type === 'todos') {
         const { todos, todoScans, todoProgress } = e;
         setData((d) => (d ? { ...d, todos, todoScans, todoProgress } : d));
