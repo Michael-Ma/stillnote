@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   arbitrateOffline,
+  chooseLanguage,
   createLiveArbiter,
+  defaultMeetingLocale,
   judge,
+  languageWrites,
+  meetingLanguages,
   recognitionPlan,
+  removeLanguage,
   switchPoints,
 } from '../app/language-arbiter.mjs';
 import { mean, scoreSentences } from '../scripts/language-score.mjs';
@@ -688,4 +693,62 @@ test('meetings default to Auto (中文 + English) until a language is chosen', (
     locales: ['en-US', 'ja-JP'],
   });
   assert.deepEqual(recognitionPlan({ locale: 'zh-CN' }), { label: 'zh-CN', locales: ['zh-CN'] });
+});
+
+test('the meeting language picker edits one or two languages', () => {
+  assert.deepEqual(meetingLanguages({ locale: 'en-US' }), ['en-US']);
+  assert.deepEqual(meetingLanguages({ locale: 'auto', autoLocales: ['en-US', 'ja-JP'] }), [
+    'en-US',
+    'ja-JP',
+  ]);
+  assert.deepEqual(meetingLanguages(), ['zh-CN', 'en-US']);
+
+  // Replacing, swapping, adding, and the two-language cap.
+  assert.deepEqual(chooseLanguage(['en-US'], 0, 'fr-FR'), ['fr-FR']);
+  assert.deepEqual(chooseLanguage(['en-US'], 1, 'zh-CN'), ['en-US', 'zh-CN']);
+  assert.deepEqual(chooseLanguage(['en-US'], 1, 'en-US'), ['en-US']);
+  assert.deepEqual(chooseLanguage(['en-US', 'zh-CN'], 0, 'zh-CN'), ['zh-CN', 'en-US']);
+  assert.deepEqual(chooseLanguage(['en-US', 'zh-CN'], 1, 'ja-JP'), ['en-US', 'ja-JP']);
+  assert.deepEqual(chooseLanguage(['en-US', 'zh-CN'], 2, 'ja-JP'), ['en-US', 'zh-CN']);
+  assert.deepEqual(chooseLanguage(['en-US', 'zh-CN'], 1, 'zh-CN'), ['en-US', 'zh-CN']);
+  for (const [index, code] of [
+    [0, ''],
+    [-1, 'fr-FR'],
+    [3, 'fr-FR'],
+  ])
+    assert.deepEqual(chooseLanguage(['en-US'], index, code), ['en-US']);
+
+  // Removing either of two leaves the other; the last one stays.
+  assert.deepEqual(removeLanguage(['en-US', 'zh-CN'], 0), ['zh-CN']);
+  assert.deepEqual(removeLanguage(['en-US', 'zh-CN'], 1), ['en-US']);
+  assert.deepEqual(removeLanguage(['en-US'], 0), ['en-US']);
+
+  // Two languages store the pair before switching to Auto.
+  assert.deepEqual(languageWrites(['zh-CN']), [['locale', 'zh-CN']]);
+  assert.deepEqual(languageWrites(['en-US', 'zh-CN']), [
+    ['autoLocales', ['en-US', 'zh-CN']],
+    ['locale', 'auto'],
+  ]);
+});
+
+test('a new notebook starts in the Mac language when it can be transcribed', () => {
+  const supported = ['de-DE', 'en-GB', 'en-US', 'es-ES', 'fr-CA', 'yue-CN', 'zh-CN', 'zh-TW'];
+  for (const [languages, expected] of [
+    [['zh-Hans-CN', 'en-US'], 'zh-CN'],
+    [['zh-Hant-TW'], 'zh-TW'],
+    [['zh-Hant-HK'], 'zh-TW'],
+    [['zh-Hans-SG'], 'zh-CN'],
+    [['en-GB'], 'en-GB'],
+    [['en'], 'en-US'],
+    [['en-FR'], 'en-US'],
+    [['fr-FR'], 'fr-CA'],
+    [['yue-Hant-HK'], 'yue-CN'],
+    [['ru-RU', 'de-AT'], 'de-DE'],
+    [['ru-RU'], 'en-US'],
+    [['not a tag', 'es'], 'es-ES'],
+    [[], 'en-US'],
+  ])
+    assert.equal(defaultMeetingLocale(languages, supported), expected, languages.join());
+  assert.equal(defaultMeetingLocale(['ru-RU'], ['ja-JP', 'ko-KR']), 'ja-JP');
+  assert.equal(defaultMeetingLocale(['en-US'], []), null);
 });
