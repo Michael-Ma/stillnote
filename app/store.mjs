@@ -183,6 +183,27 @@ export class Store {
         throw error;
       }
     }
+    // New notebooks start in the Mac's language (chosen at startup, see `hasSetting`). A notebook
+    // in use before then keeps the Auto default it was recording with.
+    if (this.db.prepare('PRAGMA user_version').get().user_version < 4) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const used = ['meetings', 'folders', 'settings', 'messages'].some(
+          (table) => !!this.db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(),
+        );
+        if (used)
+          this.db
+            .prepare('INSERT OR IGNORE INTO settings(key, data) VALUES(?,?)')
+            .run('locale', JSON.stringify(defaultLocale));
+        this.db.exec('PRAGMA user_version=4; COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+  }
+  hasSetting(key) {
+    return !!this.db.prepare('SELECT 1 FROM settings WHERE key=?').get(key);
   }
   all(includeTrash = false) {
     return this.db

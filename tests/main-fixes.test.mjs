@@ -318,6 +318,43 @@ test('context hints combine names, title, folder, and bounded distinctive terms'
     100,
   );
 });
+test('notebooks in use keep Auto; new ones wait for the Mac language', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stillnote-locale-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A notebook as the previous version left it: schema 3, no stored meeting language.
+  const previous = (name, fill) => {
+    const path = join(dir, name);
+    new Store(path).close();
+    const db = new DatabaseSync(join(path, 'notebook.sqlite'));
+    db.exec("DELETE FROM settings WHERE key='locale'; PRAGMA user_version=3");
+    fill?.(db);
+    db.close();
+    return new Store(path);
+  };
+
+  const fresh = new Store(join(dir, 'fresh'));
+  assert.equal(fresh.hasSetting('locale'), false, 'chosen at startup instead');
+  assert.equal(fresh.settings().locale, 'auto', 'Auto until then');
+  fresh.create({ title: 'First' });
+  fresh.close();
+  assert.equal(new Store(join(dir, 'fresh')).hasSetting('locale'), false, 'migrates only once');
+
+  const empty = previous('empty');
+  assert.equal(empty.hasSetting('locale'), false, 'an unused notebook counts as new');
+  for (const [name, fill] of [
+    ['meetings', (db) => db.exec(`INSERT INTO meetings(id, data) VALUES('m', '{}')`)],
+    ['settings', (db) => db.exec(`INSERT INTO settings(key, data) VALUES('uiLanguage', '"en"')`)],
+  ]) {
+    const used = previous(name, fill);
+    assert.equal(used.hasSetting('locale'), true, name);
+    assert.equal(used.settings().locale, 'auto', name);
+  }
+  const chosen = previous('chosen', (db) =>
+    db.exec(`INSERT INTO settings(key, data) VALUES('locale', '"en-US"')`),
+  );
+  assert.equal(chosen.settings().locale, 'en-US');
+});
+
 test('old FTS schema migrates safely and idempotently with stable integer rowids', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'stillnote-old-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
