@@ -678,6 +678,18 @@ export default {
   'System-audio capture stopped while starting.': '系统音频在启动时停止了。',
   'Take notes': '记笔记',
   'Team standup': '团队站会',
+  'The microphone is muted.': '麦克风已静音。',
+  'No audio from the microphone. Waiting for it.': '麦克风没有声音，正在等待。',
+  'No audio from the microphone for five minutes. Check the input in Settings › Recording.':
+    '麦克风已五分钟没有声音。请在“设置 › 录音”中检查输入设备。',
+  Muted: '已静音',
+  'No audio': '无声音',
+  'The audio system did not respond.': '音频系统没有响应。',
+  'The audio system is not responding.': '音频系统没有响应。',
+  'Recording stopped responding. Press Stop to keep what was saved.':
+    '录制已无响应。请点击“停止”以保留已保存的内容。',
+  'The audio system is not responding. The microphone is stopped; other audio keeps recording.':
+    '音频系统没有响应。麦克风已停止，其他音频仍在录制。',
   'The microphone keeps resetting. Check the input device in Settings › Recording.':
     '麦克风不断重置。请在“设置 › 录音”中检查输入设备。',
   'The response did not complete.': '回答没有完成。',

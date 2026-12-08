@@ -1362,6 +1362,13 @@ function App() {
                   )}
                 </div>
               )}
+              {data.recording?.unresponsive && (
+                <div className="capture-warnings" role="alert">
+                  <div className="capture-warning">
+                    {t('Recording stopped responding. Press Stop to keep what was saved.')}
+                  </div>
+                </div>
+              )}
               {!chatOpen && (
                 <>
                   {meeting && sheet && (

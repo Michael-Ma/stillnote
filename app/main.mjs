@@ -200,7 +200,10 @@ if (!app.requestSingleInstanceLock()) {
     endSounds = {},
     speechEnd = 0,
     endPrompt,
-    endTimer;
+    endTimer,
+    // Pings to the helper while recording; a missing reply means its main thread is frozen.
+    heartbeat,
+    lastPong = 0;
   const pendingPartials = new Map();
   let calendarWait;
   const emit = (event) => {
@@ -279,6 +282,8 @@ if (!app.requestSingleInstanceLock()) {
     clearEndPrompt();
     clearInterval(endTimer);
     endTimer = undefined;
+    clearInterval(heartbeat);
+    heartbeat = undefined;
     meetingEnd = undefined;
     if (powerId !== undefined) {
       powerSaveBlocker.stop(powerId);
@@ -619,6 +624,14 @@ if (!app.requestSingleInstanceLock()) {
           ? { ...parsed, message: helperMessage(parsed.message, tr()) }
           : parsed;
         if (requests.receive(e)) return;
+        if (e.type === 'pong') {
+          lastPong = Date.now();
+          if (recording?.unresponsive) {
+            recording = { ...recording, unresponsive: false };
+            emit({ type: 'recording-status', recording });
+          }
+          return;
+        }
         if (e.type === 'language-progress') {
           emit(e);
           return;
@@ -1530,6 +1543,10 @@ if (!app.requestSingleInstanceLock()) {
         endSounds = {};
         speechEnd = 0;
         endTimer = setInterval(endTick, testAdapter ? 100 : 1000);
+        if (!testAdapter) {
+          lastPong = Date.now();
+          heartbeat = setInterval(heartbeatTick, 3000);
+        }
         // A call already under way is being recorded now: it never prompts "Meeting detected".
         detect();
         if (plan.locales.length > 1) {
@@ -1559,6 +1576,41 @@ if (!app.requestSingleInstanceLock()) {
         }
       };
       register('record', startRecording);
+      // A helper that will not finish stopping is replaced; the audio already written is kept.
+      const replaceStuckHelper = (stuck) => {
+        if (recording?.recordingId !== stuck || !stopping) return;
+        const stuckHelper = native;
+        native = undefined;
+        stuckHelper?.kill('SIGKILL');
+        requests.reject(new Error('Native helper stopped. Please try again.'));
+        calendarWait?.reject(new Error('Calendar helper stopped.'));
+        calendarWait = undefined;
+        try {
+          finishCapture('interrupted');
+        } finally {
+          emit({
+            type: 'error',
+            message:
+              'Audio capture stopped unexpectedly. Review the saved audio and transcript, then start a new recording to continue.',
+          });
+        }
+      };
+      // Every few seconds the helper is asked to reply from its main thread. No reply for 15 s
+      // means it is frozen: say so, and let Stop replace it at once instead of after 45 s.
+      const heartbeatTick = () => {
+        if (!recording || !native) return;
+        try {
+          send({ op: 'ping' });
+        } catch {
+          return;
+        }
+        if (Date.now() - lastPong <= 15_000) return;
+        if (!recording.unresponsive) {
+          recording = { ...recording, unresponsive: true };
+          emit({ type: 'recording-status', recording });
+        }
+        if (stopping) replaceStuckHelper(recording.recordingId);
+      };
       const stopCapture = () => {
         if (recording && !stopping) {
           stopping = true;
@@ -1574,24 +1626,9 @@ if (!app.requestSingleInstanceLock()) {
           // The helper confirms within about 35 s (5 s for meeting audio, 30 s for each
           // recognizer to finish). A helper that never does is replaced, keeping the audio saved.
           const stuck = recording.recordingId;
-          setTimeout(() => {
-            if (recording?.recordingId !== stuck || !stopping) return;
-            const stuckHelper = native;
-            native = undefined;
-            stuckHelper?.kill('SIGKILL');
-            requests.reject(new Error('Native helper stopped. Please try again.'));
-            calendarWait?.reject(new Error('Calendar helper stopped.'));
-            calendarWait = undefined;
-            try {
-              finishCapture('interrupted');
-            } finally {
-              emit({
-                type: 'error',
-                message:
-                  'Audio capture stopped unexpectedly. Review the saved audio and transcript, then start a new recording to continue.',
-              });
-            }
-          }, 45_000).unref?.();
+          setTimeout(() => replaceStuckHelper(stuck), 45_000).unref?.();
+          // Already known to be frozen: there is nothing to wait for.
+          if (recording.unresponsive) replaceStuckHelper(stuck);
         }
       };
       register('stop', () => {
