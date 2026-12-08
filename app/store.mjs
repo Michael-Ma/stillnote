@@ -89,6 +89,7 @@ const portableSettings = new Set([
   'uiLanguage',
   'echoCancellation',
   'systemAudio',
+  'recordMicrophone',
   'autoEnhance',
   'meetingReminders',
   'reminderAutoRecord',
@@ -811,6 +812,12 @@ export class Store {
   }
   setting(key, value) {
     validateSetting(key, value);
+    // A recording needs the microphone or meeting audio. Turning off the last one is refused.
+    if (value === false && (key === 'systemAudio' || key === 'recordMicrophone')) {
+      const other = key === 'systemAudio' ? 'recordMicrophone' : 'systemAudio';
+      if (this.settings()[other] === false)
+        throw new Error('Keep the microphone or meeting audio on.');
+    }
     this.db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run(key, JSON.stringify(value));
     return this.settings();
   }
@@ -1071,6 +1078,7 @@ export function validateSetting(key, value) {
   } else if (
     [
       'systemAudio',
+      'recordMicrophone',
       'autoEnhance',
       'meetingReminders',
       'reminderAutoRecord',

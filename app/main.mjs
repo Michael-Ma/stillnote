@@ -1513,7 +1513,9 @@ if (!app.requestSingleInstanceLock()) {
           baseDuration: m.duration,
           systemAudio: false,
           sources: {
-            microphone: { status: 'starting' },
+            microphone: {
+              status: store.settings().recordMicrophone === false ? 'disabled' : 'starting',
+            },
             system: { status: store.settings().systemAudio === false ? 'disabled' : 'starting' },
           },
         };
@@ -1548,6 +1550,7 @@ if (!app.requestSingleInstanceLock()) {
             echoCancellation: store.settings().echoCancellation ?? 'auto',
             context: hints(m),
             systemAudio: store.settings().systemAudio ?? true,
+            microphone: store.settings().recordMicrophone ?? true,
             audioDir,
             recordingId,
           });

@@ -96,7 +96,10 @@ export function CaptureDiagnostics({
   }, []);
   return (
     <div className="capture-diagnostics" aria-label={t('Capture sources')}>
-      {['microphone', ...(systemAudioRequested ? ['system'] : [])].map((source) => {
+      {[
+        ...(sources?.microphone?.status === 'disabled' ? [] : ['microphone']),
+        ...(systemAudioRequested ? ['system'] : []),
+      ].map((source) => {
         const level = levels[source];
         const state = sources?.[source];
         const status = typeof state === 'string' ? state : state?.status;

@@ -1259,3 +1259,19 @@ test('AEC diagnostics follow active meeting audio for auto and legacy on', async
     'auto',
   );
 });
+test('a listen-only recording tells the helper to leave the microphone off', async (t) => {
+  const { call, events } = await setup(t, 'listen-only', [{ mode: 'normal' }]);
+  await call('setting', 'autoEnhance', false);
+  await call('setting', 'recordMicrophone', false);
+  await assert.rejects(call('setting', 'systemAudio', false), /microphone or meeting audio/);
+  const meeting = await call('create', { title: 'Webinar' });
+  await call('record', meeting.id);
+  await new Promise((resolve) => setImmediate(resolve));
+  const command = events()
+    .filter((e) => e.type === 'native-command' && e.op === 'start')
+    .at(-1);
+  assert.equal(command.microphone, false);
+  assert.equal(command.systemAudio, true);
+  await call('stop');
+  await new Promise((resolve) => setImmediate(resolve));
+});

@@ -278,6 +278,14 @@ test('settings validate device, echo cancellation, and widened BCP-47 locales', 
   for (const value of ['meet', 'zoom']) store.setting('callService', value);
   for (const value of ['teams', 'https://zoom.us', null])
     assert.throws(() => store.setting('callService', value), /meeting service/);
+  // Listen-only: the microphone can go off, but never together with meeting audio.
+  store.setting('recordMicrophone', false);
+  assert.throws(() => store.setting('systemAudio', false), /microphone or meeting audio/);
+  store.setting('recordMicrophone', true);
+  store.setting('systemAudio', false);
+  assert.throws(() => store.setting('recordMicrophone', false), /microphone or meeting audio/);
+  assert.throws(() => store.setting('recordMicrophone', 'no'), /Invalid preference/);
+  store.setting('systemAudio', true);
   store.setting('meetingDetection', false);
   assert.throws(() => store.setting('meetingDetection', 'off'), /Invalid preference/);
   assert.equal(store.settings().callService, 'zoom');
