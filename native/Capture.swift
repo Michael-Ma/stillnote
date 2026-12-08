@@ -330,10 +330,31 @@ func schedulerSelfTest() async throws {
 protocol SpeechChannel: AnyObject {
   var errors: Int { get }
   var timeouts: Int { get }
+  // When recognition last produced text, and whether it has failed for good. Channels that
+  // cannot tell keep the defaults (never stalled, never failed).
+  var lastResult: Date { get }
+  var stopped: Bool { get }
   func append(_ buffer: AVAudioPCMBuffer, offset: TimeInterval)
   // The recording jumps ahead (the Mac slept): the next audio starts `seconds` later.
   func skip(_ seconds: TimeInterval)
   func finish() async
+}
+
+extension SpeechChannel {
+  var lastResult: Date { Date() }
+  var stopped: Bool { false }
+}
+
+// What the recording screen should say about transcription. A failed channel is stopped for
+// good. Sound that has been coming in for a while with no text at all is a stall; a quiet room
+// is not, so a stall needs a sustained stretch of voice-level sound.
+func recognitionHealth(
+  stopped: Bool, sinceResult: TimeInterval, sinceVoice: TimeInterval, voiceStreak: TimeInterval,
+  window: TimeInterval = 30
+) -> String {
+  if stopped { return "failed" }
+  if sinceVoice < 10 && voiceStreak >= window && sinceResult >= window { return "stalled" }
+  return "ready"
 }
 
 var recognitionEngine: String {
@@ -375,6 +396,8 @@ final class ModernSpeechChannel: SpeechChannel {
   var failure: Error?
   var errors = 0
   var timeouts = 0
+  var lastResult = Date()
+  var stopped: Bool { failure != nil }
   var baseOffset: TimeInterval?
   var frames: Int64 = 0
   var pending: [Double: [String: Any]] = [:]
@@ -488,6 +511,7 @@ final class ModernSpeechChannel: SpeechChannel {
     continuation?.finish()
   }
   func receive(_ result: SpeechTranscriber.Result) {
+    lastResult = Date()
     let start = result.range.start.seconds
     let end = CMTimeRangeGetEnd(result.range).seconds
     guard start.isFinite, end.isFinite else { return }
@@ -804,6 +828,8 @@ final class CandidateSpeechChannel: SpeechChannel {
   var warned = false
   var errors: Int { children.reduce(0) { $0 + $1.errors } }
   var timeouts: Int { children.reduce(0) { $0 + $1.timeouts } }
+  var lastResult: Date { children.map(\.lastResult).max() ?? Date() }
+  var stopped: Bool { children.allSatisfy { $0.failure != nil } }
   func append(_ buffer: AVAudioPCMBuffer, offset: TimeInterval) {
     for child in children { child.append(buffer, offset: offset) }
     for child in children where child.failure != nil && !reported.contains(child.locale) {
@@ -1258,6 +1284,9 @@ final class AudioTrack {
   var silent = false
   var lastSignal = Date()
   var lastBuffer = Date()
+  var lastVoice = Date.distantPast
+  var voiceStreakStart = Date.distantPast
+  var recognitionShown: String?
   var padOnNextBuffer = false
   // While a recognizer initializes, retain at most ten seconds for catch-up. The full
   // recording is already on disk and can be transcribed again after capture.
@@ -1345,6 +1374,12 @@ final class AudioTrack {
     sumSquares += squares
     peak = max(peak, localPeak)
     if rms > 0.005 { signalFrames += Int64(buffer.frameLength) }
+    if rms > 0.01 {
+      let now = Date()
+      // A pause of five seconds starts a new stretch of voice.
+      if now.timeIntervalSince(lastVoice) > 5 { voiceStreakStart = now }
+      lastVoice = now
+    }
     if localPeak < 0.003 {
       quietFrames += Int64(buffer.frameLength)
       if quietFrames >= 6 * 16000 { reportSilence() }
@@ -2040,6 +2075,23 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       ])
     }
   }
+  // Tells the app when a source's transcription has stopped or stalled while audio keeps recording.
+  func updateRecognitionStates() {
+    let now = Date()
+    for track in tracks.values {
+      guard let speech = track.speech else { continue }
+      let state = recognitionHealth(
+        stopped: speech.stopped, sinceResult: now.timeIntervalSince(speech.lastResult),
+        sinceVoice: now.timeIntervalSince(track.lastVoice),
+        voiceStreak: track.lastVoice.timeIntervalSince(track.voiceStreakStart))
+      guard state != track.recognitionShown else { continue }
+      track.recognitionShown = state
+      emit([
+        "type": "recording-status", "recordingId": recordingId,
+        "sources": [track.source: ["recognition": state]],
+      ])
+    }
+  }
   func startMonitoring() {
     monitoringTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
@@ -2048,6 +2100,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         for track in self.tracks.values where Date().timeIntervalSince(track.lastSignal) >= 6 {
           track.reportSilence()
         }
+        self.updateRecognitionStates()
         // A microphone track that can no longer save (disk full) is not restarted in a loop.
         guard let mic = self.tracks["microphone"], !mic.closed else { continue }
         if self.engine?.isRunning != true || Date().timeIntervalSince(mic.lastBuffer) > 6 {
@@ -2917,6 +2970,15 @@ func captureSelfTest() throws {
   guard allowed == [0, 2, 4, 10, 12, 14, 20, 22, 24, 30] else {
     throw problem("Microphone restarts never resume after the limit.")
   }
+  // Transcription state: failed is final, and a stall needs a sustained stretch of sound.
+  guard
+    recognitionHealth(stopped: true, sinceResult: 0, sinceVoice: 0, voiceStreak: 0) == "failed",
+    recognitionHealth(stopped: false, sinceResult: 40, sinceVoice: 2, voiceStreak: 35) == "stalled",
+    recognitionHealth(stopped: false, sinceResult: 40, sinceVoice: 2, voiceStreak: 3) == "ready",
+    recognitionHealth(stopped: false, sinceResult: 400, sinceVoice: 60, voiceStreak: 90)
+      == "ready",
+    recognitionHealth(stopped: false, sinceResult: 5, sinceVoice: 1, voiceStreak: 90) == "ready"
+  else { throw problem("Transcription state is misreported.") }
   // Meeting detection names the other apps using a microphone, once each, never Stillnote's own
   // capture, and reads the current state without opening an input.
   let own = getpid()
@@ -2935,7 +2997,7 @@ func captureSelfTest() throws {
     hexColor(nil) == nil
   else { throw problem("Calendar colors are not reported as sRGB hex.") }
   emit([
-    "type": "capture-self-test", "status": "passed", "checks": 12,
+    "type": "capture-self-test", "status": "passed", "checks": 13,
     "paddedFrames": 20000, "sampleCount": file.length, "liveAudioInvoked": false,
   ])
 }
