@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import ICAL from 'ical.js';
 
-const MAX_BYTES = 5_000_000;
+const MAX_BYTES = 50_000_000;
 const MAX_FEEDS = 10;
 // A daily meeting going back fifteen years, and then some.
 const MAX_OCCURRENCES = 20_000;
