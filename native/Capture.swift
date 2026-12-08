@@ -1918,7 +1918,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       device = fallback
       try select(device)
     }
-    let format = input.outputFormat(forBus: 0)
+    // The microphone's own format. After the device is switched, `outputFormat` still reports the
+    // default output device's rate (44.1 kHz against a 48 kHz microphone), and a tap installed
+    // with it receives no audio at all.
+    let format = input.inputFormat(forBus: 0)
     guard format.sampleRate > 0, format.channelCount > 0 else {
       throw problem("Microphone input format is unavailable.")
     }
@@ -1977,7 +1980,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   func configurationChanged(_ engine: AVAudioEngine) {
     guard !stopping, !restarting, started != nil else { return }
     let input = engine.inputNode
-    let format = input.outputFormat(forBus: 0)
+    let format = input.inputFormat(forBus: 0)
     let sameDevice = currentDeviceID(input) == microphoneDevice?.id
     let sameFormat =
       tapFormat.map { $0.sampleRate == format.sampleRate && $0.channelCount == format.channelCount }
