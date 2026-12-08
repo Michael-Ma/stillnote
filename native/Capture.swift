@@ -1739,8 +1739,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       track.preRoll = []
       mic = track
       device = try startMicrophone()
-      startMonitoring()
     }
+    // Also without a microphone: the monitor reports silent sources.
+    startMonitoring()
     var systemActive = false
     var sources: [String: [String: Any]] = [
       "microphone": device.map {
