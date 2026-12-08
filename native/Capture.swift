@@ -1662,6 +1662,41 @@ final class MicrophoneWatch {
     reported = nil
   }
 }
+// CoreAudio calls (opening the input, reading device properties) can wait forever on coreaudiod.
+// They run on their own queues, never on the main actor, so a stuck call cannot freeze the rest
+// of capture: meeting audio, recognition and every command keep working.
+final class Once: @unchecked Sendable {
+  private let lock = NSLock()
+  private var claimed = false
+  func claim() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if claimed { return false }
+    claimed = true
+    return true
+  }
+}
+struct Handoff<T>: @unchecked Sendable { let value: T }
+// Runs `work` on `queue` and returns its result, or throws once `timeout` seconds pass. A call
+// that is stuck cannot be cancelled: it is left running and its late result is discarded.
+func offMain<T>(
+  timeout: TimeInterval, queue: DispatchQueue, _ work: @escaping @Sendable () throws -> T
+) async throws -> T {
+  let result: Handoff<T> = try await withCheckedThrowingContinuation { continuation in
+    let once = Once()
+    queue.async {
+      let outcome = Result { Handoff(value: try work()) }
+      if once.claim() { continuation.resume(with: outcome) }
+    }
+    DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+      if once.claim() { continuation.resume(throwing: problem("The audio system did not respond.")) }
+    }
+  }
+  return result.value
+}
+let microphoneQueue = DispatchQueue(label: "local.stillnote.microphone")
+let microphoneProbeQueue = DispatchQueue(label: "local.stillnote.microphone-probe")
+
 // What the microphone monitor does. Only a stopped engine or a missing device is a fault worth a
 // rebuild. A running engine that delivers nothing is a muted or idle input, not a broken one.
 enum MicrophoneHealth: Equatable {
@@ -1762,6 +1797,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   var speechSetup: [Task<Void, Never>] = []
   var restarting = false
   var microphoneIdle: MicrophoneIdle?
+  var microphoneWedged = false
   var idleWarned = false
   var tapInstalled = false
   var microphoneGeneration = 0
@@ -1802,7 +1838,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     tracks["microphone"] = mic
     let auto = locales.count > 1 && recognitionEngine == "speechTranscriber"
     mic.preRoll = []
-    let device = try startMicrophone()
+    let device = try await startMicrophone()
     startMonitoring()
     var systemActive = false
     var sources: [String: [String: Any]] = [
@@ -1959,18 +1995,69 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   func warning(_ message: String) {
     emit(["type": "warning", "recordingId": recordingId, "message": message])
   }
-  func startMicrophone() throws -> InputDevice {
+  func startMicrophone() async throws -> InputDevice {
+    guard !microphoneWedged else { throw problem("The audio system is not responding.") }
+    let uid = inputUID
+    let id = recordingId
+    microphoneGeneration += 1
+    let generation = microphoneGeneration
+    let pending = pendingAudio
+    // The tap hands audio to the main actor; a tap from an abandoned start is ignored there.
+    let deliver: @Sendable (AVAudioPCMBuffer, Date) -> Void = { [weak self] copy, capturedAt in
+      DispatchQueue.main.async {
+        defer { pending.leave() }
+        guard let self, self.recordingId == id, self.microphoneGeneration == generation else {
+          return
+        }
+        self.tracks["microphone"]?.accept(copy, capturedAt: capturedAt)
+      }
+    }
+    let built: (engine: AVAudioEngine, device: InputDevice, format: AVAudioFormat, notes: [String])
+    do {
+      built = try await offMain(timeout: 10, queue: microphoneQueue) {
+        try Capture.openMicrophone(uid: uid, pending: pending, deliver: deliver)
+      }
+    } catch {
+      // A start that never returned is abandoned. Its engine must not feed a later session.
+      microphoneGeneration += 1
+      if (error as NSError).localizedDescription == "The audio system did not respond." {
+        microphoneNotResponding()
+      }
+      throw error
+    }
+    for note in built.notes { warning(note) }
+    engine = built.engine
+    tapInstalled = true
+    tapFormat = built.format
+    microphoneDevice = built.device
+    tracks["microphone"]?.deviceName = built.device.name
+    tracks["microphone"]?.lastBuffer = Date()
+    configurationObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange, object: built.engine, queue: .main
+    ) { [weak self, weak engine = built.engine] _ in
+      Task { @MainActor in
+        guard let self, let engine, self.engine === engine else { return }
+        await self.configurationChanged(engine)
+      }
+    }
+    return built.device
+  }
+  // The blocking half of starting the microphone. Runs on `microphoneQueue`, never the main actor.
+  nonisolated static func openMicrophone(
+    uid: String?, pending: DispatchGroup,
+    deliver: @escaping @Sendable (AVAudioPCMBuffer, Date) -> Void
+  ) throws -> (engine: AVAudioEngine, device: InputDevice, format: AVAudioFormat, notes: [String]) {
+    var notes: [String] = []
     let devices = inputDevices()
-    let requested = devices.first { $0.uid == inputUID }
-    if inputUID != nil && requested == nil {
-      warning("The selected microphone is missing. Using the default input device.")
+    let requested = devices.first { $0.uid == uid }
+    if uid != nil && requested == nil {
+      notes.append("The selected microphone is missing. Using the default input device.")
     }
     guard var device = requested ?? devices.first(where: { $0.isDefault }) else {
       throw problem(
         "No microphone input is available. Connect a microphone; capture will retry automatically.")
     }
     let engine = AVAudioEngine()
-    self.engine = engine
     let input = engine.inputNode
     func select(_ device: InputDevice) throws {
       guard let unit = input.audioUnit else {
@@ -1984,88 +2071,108 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         throw problem("Cannot select microphone \(device.name) (\(status)).")
       }
     }
-    // Selecting a device the unit already uses still posts a configuration change; skip it.
-    do { if currentDeviceID(input) != device.id { try select(device) } } catch {
-      guard let fallback = devices.first(where: { $0.isDefault }), fallback.id != device.id else {
-        throw error
+    var tapped = false
+    do {
+      // Selecting a device the unit already uses still posts a configuration change; skip it.
+      do { if currentDeviceID(input) != device.id { try select(device) } } catch {
+        guard let fallback = devices.first(where: { $0.isDefault }), fallback.id != device.id
+        else { throw error }
+        notes.append("\(error.localizedDescription) Using the default input device.")
+        device = fallback
+        try select(device)
       }
-      warning("\(error.localizedDescription) Using the default input device.")
-      device = fallback
-      try select(device)
-    }
-    let format = input.outputFormat(forBus: 0)
-    guard format.sampleRate > 0, format.channelCount > 0 else {
-      throw problem("Microphone input format is unavailable.")
-    }
-    let id = recordingId
-    microphoneGeneration += 1
-    let generation = microphoneGeneration
-    let pending = pendingAudio
-    input.installTap(onBus: 0, bufferSize: 4096, format: format) {
-      [weak self, pending] buffer, time in
-      pending.enter()
-      let capturedAt = Date().addingTimeInterval(
-        time.isHostTimeValid
-          ? AVAudioTime.seconds(forHostTime: time.hostTime)
-            - AVAudioTime.seconds(forHostTime: mach_absolute_time())
-          : -Double(buffer.frameLength) / buffer.format.sampleRate)
-      guard let copy = copyPCM(buffer) else {
-        pending.leave()
-        return
+      let format = input.outputFormat(forBus: 0)
+      guard format.sampleRate > 0, format.channelCount > 0 else {
+        throw problem("Microphone input format is unavailable.")
       }
-      DispatchQueue.main.async {
-        defer { pending.leave() }
-        guard let self, self.recordingId == id, self.microphoneGeneration == generation else {
+      input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, time in
+        pending.enter()
+        let capturedAt = Date().addingTimeInterval(
+          time.isHostTimeValid
+            ? AVAudioTime.seconds(forHostTime: time.hostTime)
+              - AVAudioTime.seconds(forHostTime: mach_absolute_time())
+            : -Double(buffer.frameLength) / buffer.format.sampleRate)
+        guard let copy = copyPCM(buffer) else {
+          pending.leave()
           return
         }
-        self.tracks["microphone"]?.accept(copy, capturedAt: capturedAt)
+        deliver(copy, capturedAt)
       }
+      tapped = true
+      try engine.start()
+      return (engine, device, format, notes)
+    } catch {
+      engine.stop()
+      if tapped { input.removeTap(onBus: 0) }
+      throw error
     }
-    tapInstalled = true
-    tapFormat = format
-    try engine.start()
-    microphoneDevice = device
-    tracks["microphone"]?.deviceName = device.name
-    tracks["microphone"]?.lastBuffer = Date()
-    configurationObserver = NotificationCenter.default.addObserver(
-      forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-    ) { [weak self, weak engine] _ in
-      Task { @MainActor in
-        guard let self, let engine, self.engine === engine else { return }
-        self.configurationChanged(engine)
-      }
-    }
-    return device
   }
   func removeMicrophone() {
     if let configurationObserver {
       NotificationCenter.default.removeObserver(configurationObserver)
     }
     configurationObserver = nil
-    engine?.stop()
-    if tapInstalled { engine?.inputNode.removeTap(onBus: 0) }
+    let old = engine
+    let tapped = tapInstalled
     tapInstalled = false
     engine = nil
+    // Stopping an engine can block on CoreAudio too, so it never runs on the main actor. The queue
+    // is serial: a new start waits for this to finish, or times out and is reported.
+    guard let old else { return }
+    microphoneQueue.async {
+      old.stop()
+      if tapped { old.inputNode.removeTap(onBus: 0) }
+    }
+  }
+  // CoreAudio stopped answering. The microphone stays off; meeting audio keeps recording.
+  func microphoneNotResponding() {
+    guard !microphoneWedged else { return }
+    microphoneWedged = true
+    warning("The audio system is not responding. The microphone is stopped; other audio keeps recording.")
+    emit([
+      "type": "recording-status", "recordingId": recordingId,
+      "sources": [
+        "microphone": [
+          "status": "unavailable", "message": "The audio system is not responding.",
+        ]
+      ],
+    ])
   }
   // AVAudioEngine posts configuration changes for benign reasons too (including its own start).
   // Rebuild only when the device or format really changed, and announce only a new device.
-  func configurationChanged(_ engine: AVAudioEngine) {
-    guard !stopping, !restarting, started != nil else { return }
-    let input = engine.inputNode
-    let format = input.outputFormat(forBus: 0)
-    let sameDevice = currentDeviceID(input) == microphoneDevice?.id
-    let sameFormat =
-      tapFormat.map { $0.sampleRate == format.sampleRate && $0.channelCount == format.channelCount }
-      ?? false
-    if sameDevice && sameFormat {
-      if engine.isRunning { return }
-      tracks["microphone"]?.padOnNextBuffer = true
-      if (try? engine.start()) != nil { return }
+  func configurationChanged(_ engine: AVAudioEngine) async {
+    guard !stopping, !restarting, !microphoneWedged, started != nil else { return }
+    let expectedDevice = microphoneDevice?.id
+    let expectedFormat = tapFormat
+    // 0: nothing changed. 1: the engine was stopped and started again. 2: rebuild, same device.
+    // 3: rebuild, the device changed.
+    let outcome: Int
+    do {
+      outcome = try await offMain(timeout: 10, queue: microphoneQueue) {
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        let sameDevice = currentDeviceID(input) == expectedDevice
+        let sameFormat =
+          expectedFormat.map {
+            $0.sampleRate == format.sampleRate && $0.channelCount == format.channelCount
+          } ?? false
+        if sameDevice && sameFormat {
+          if engine.isRunning { return 0 }
+          if (try? engine.start()) != nil { return 1 }
+        }
+        return sameDevice ? 2 : 3
+      }
+    } catch {
+      microphoneGeneration += 1
+      microphoneNotResponding()
+      return
     }
-    restartMicrophone(announce: !sameDevice)
+    // A restarted engine leaves a gap; the next buffer pads it with silence.
+    if outcome == 1 { tracks["microphone"]?.padOnNextBuffer = true }
+    if outcome >= 2 { await restartMicrophone(announce: outcome == 3) }
   }
-  func restartMicrophone(announce: Bool = true) {
-    guard !stopping, !restarting, started != nil else { return }
+  func restartMicrophone(announce: Bool = true) async {
+    guard !stopping, !restarting, !microphoneWedged, started != nil else { return }
     // A device that keeps resetting must not turn into a rebuild loop that drops the audio.
     guard restarts.allow() else {
       if !restartsPaused {
@@ -2086,7 +2193,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     tracks["microphone"]?.inputFormat = nil
     tracks["microphone"]?.padOnNextBuffer = true
     do {
-      let device = try startMicrophone()
+      let device = try await startMicrophone()
       if announce {
         emit([
           "type": "device-changed", "recordingId": recordingId, "source": "microphone",
@@ -2123,17 +2230,30 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   // A stopped engine or a lost device is rebuilt. A running input that delivers nothing is
   // reported as muted or idle and probed again later, so a muted microphone is not torn down
   // every few seconds (and a listen-only webinar is not flooded with restart warnings).
-  func checkMicrophone(_ mic: AudioTrack) {
+  func checkMicrophone(_ mic: AudioTrack) async {
+    guard !microphoneWedged else { return }
     let device = microphoneDevice?.id
+    let running = engine
+    // These read device state from coreaudiod, so they run off the main actor and may time out.
+    let probe: (running: Bool, alive: Bool, muted: Bool)
+    do {
+      probe = try await offMain(timeout: 3, queue: microphoneProbeQueue) {
+        (
+          running: running?.isRunning == true, alive: device.map(deviceAlive) ?? true,
+          muted: device.map(inputMuted) ?? false
+        )
+      }
+    } catch {
+      microphoneNotResponding()
+      return
+    }
     let health = microphoneHealth(
-      engineRunning: engine?.isRunning == true,
-      deviceAlive: device.map(deviceAlive) ?? true,
-      silentFor: Date().timeIntervalSince(mic.lastBuffer),
-      muted: device.map(inputMuted) ?? false)
+      engineRunning: probe.running, deviceAlive: probe.alive,
+      silentFor: Date().timeIntervalSince(mic.lastBuffer), muted: probe.muted)
     switch health {
     case .restart:
       microphoneIdle = nil
-      restartMicrophone()
+      await restartMicrophone()
     case .healthy:
       // Right after a probe the clock restarts. Only a new buffer proves audio is back.
       guard let idle = microphoneIdle, mic.buffersReceived > idle.buffers else { return }
@@ -2167,7 +2287,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         idle.attempt += 1
         idle.retryAt = now.addingTimeInterval(idleRetryDelay(attempt: idle.attempt))
         microphoneIdle = idle
-        restartMicrophone(announce: false)
+        await restartMicrophone(announce: false)
       }
     }
   }
@@ -2193,7 +2313,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         // A microphone track that can no longer save (disk full) is not restarted in a loop.
         guard let mic = self.tracks["microphone"], !mic.closed else { continue }
-        self.checkMicrophone(mic)
+        await self.checkMicrophone(mic)
       }
     }
   }
@@ -3073,6 +3193,28 @@ func captureSelfTest() throws {
     [0, 1, 2, 3, 9].map({ idleRetryDelay(attempt: $0) }) == [30, 60, 120, 300, 300],
     !inputMuted(AudioDeviceID(0)), !deviceAlive(AudioDeviceID(0))
   else { throw problem("The microphone monitor restarts a muted or idle input.") }
+  // A CoreAudio call that never returns must not hold the caller: it times out, a quick one
+  // returns, and the abandoned one's late result is dropped.
+  let timing = DispatchSemaphore(value: 0)
+  nonisolated(unsafe) var timingOutcome = ""
+  Task.detached {
+    let queue = DispatchQueue(label: "local.stillnote.offmain-test")
+    do {
+      _ = try await offMain(timeout: 0.2, queue: queue) {
+        Thread.sleep(forTimeInterval: 1)
+        return 1
+      }
+      timingOutcome += "slow-returned;"
+    } catch { timingOutcome += "slow-timed-out;" }
+    do {
+      let value = try await offMain(timeout: 5, queue: DispatchQueue(label: "offmain-fast")) { 7 }
+      timingOutcome += value == 7 ? "fast-ok;" : "fast-wrong;"
+    } catch { timingOutcome += "fast-failed;" }
+    timing.signal()
+  }
+  guard timing.wait(timeout: .now() + 5) == .success,
+    timingOutcome == "slow-timed-out;fast-ok;"
+  else { throw problem("A stuck audio call is not abandoned after its timeout: \(timingOutcome).") }
   // Meeting detection names the other apps using a microphone, once each, never Stillnote's own
   // capture, and reads the current state without opening an input.
   let own = getpid()
@@ -3091,7 +3233,7 @@ func captureSelfTest() throws {
     hexColor(nil) == nil
   else { throw problem("Calendar colors are not reported as sRGB hex.") }
   emit([
-    "type": "capture-self-test", "status": "passed", "checks": 13,
+    "type": "capture-self-test", "status": "passed", "checks": 14,
     "paddedFrames": 20000, "sampleCount": file.length, "liveAudioInvoked": false,
   ])
 }
@@ -3409,6 +3551,8 @@ func command(_ data: Data) {
           // Only this start's own half-started capture is stopped, never a recording in progress.
           if capture.recordingId == id { await capture.stop(status: "failed") }
         }
+      // Answered on the main actor: the app uses the reply to tell a frozen helper from a quiet one.
+      case "ping": emit(["type": "pong"])
       case "stop": await capture.stop()
       case "cancel-transcribe":
         if let id = obj["recordingId"] as? String, id == transcribingId {

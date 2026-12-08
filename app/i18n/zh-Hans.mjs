@@ -684,6 +684,12 @@ export default {
     '麦克风已五分钟没有声音。请在“设置 › 录音”中检查输入设备。',
   Muted: '已静音',
   'No audio': '无声音',
+  'The audio system did not respond.': '音频系统没有响应。',
+  'The audio system is not responding.': '音频系统没有响应。',
+  'Recording stopped responding. Press Stop to keep what was saved.':
+    '录制已无响应。请点击“停止”以保留已保存的内容。',
+  'The audio system is not responding. The microphone is stopped; other audio keeps recording.':
+    '音频系统没有响应。麦克风已停止，其他音频仍在录制。',
   'The microphone keeps resetting. Check the input device in Settings › Recording.':
     '麦克风不断重置。请在“设置 › 录音”中检查输入设备。',
   'The response did not complete.': '回答没有完成。',
