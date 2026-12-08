@@ -53,6 +53,9 @@ const fixed = new Set([
     'Speech Recognition permission is unavailable. Audio is still saved; enable permission and retry transcription later.',
   ),
   msg('The microphone keeps resetting. Check the input device in Settings › Recording.'),
+  msg(
+    'Transcription keeps stopping. Audio is still being saved; retry transcription from the recording after the meeting.',
+  ),
   msg('Microphone permission denied.'),
   msg('Wait for the transcription retry to finish, then start recording.'),
   msg('Allow Microphone access for Stillnote in System Settings → Privacy & Security.'),
