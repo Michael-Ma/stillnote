@@ -107,13 +107,17 @@ export function CaptureDiagnostics({
         const rms = recent ? Math.max(0, Number(level.rms) || 0) : 0;
         const label = unavailable
           ? t('Unavailable')
-          : starting
-            ? t('Connecting…')
-            : recent
-              ? rms >= 0.005
-                ? t('Signal')
-                : t('Quiet')
-              : t('Waiting');
+          : status === 'muted'
+            ? t('Muted')
+            : status === 'idle'
+              ? t('No audio')
+              : starting
+                ? t('Connecting…')
+                : recent
+                  ? rms >= 0.005
+                    ? t('Signal')
+                    : t('Quiet')
+                  : t('Waiting');
         // Source messages come from the main process in English.
         const message = state?.message ? t(state.message) : '';
         return (

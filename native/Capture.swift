@@ -1258,6 +1258,7 @@ final class AudioTrack {
   var silent = false
   var lastSignal = Date()
   var lastBuffer = Date()
+  var buffersReceived = 0
   var padOnNextBuffer = false
   // While a recognizer initializes, retain at most ten seconds for catch-up. The full
   // recording is already on disk and can be transcribed again after capture.
@@ -1295,6 +1296,7 @@ final class AudioTrack {
       padOnNextBuffer = false
     }
     lastBuffer = Date()
+    buffersReceived += 1
     if startOffset == nil {
       startOffset = elapsed
       // Reported now, so a recording that never finishes cleanly still knows where it began.
@@ -1660,6 +1662,75 @@ final class MicrophoneWatch {
     reported = nil
   }
 }
+// What the microphone monitor does. Only a stopped engine or a missing device is a fault worth a
+// rebuild. A running engine that delivers nothing is a muted or idle input, not a broken one.
+enum MicrophoneHealth: Equatable {
+  case healthy
+  case restart
+  case idle(muted: Bool)
+}
+func microphoneHealth(
+  engineRunning: Bool, deviceAlive: Bool, silentFor: TimeInterval, muted: Bool,
+  limit: TimeInterval = 6
+) -> MicrophoneHealth {
+  if !engineRunning || !deviceAlive { return .restart }
+  if silentFor <= limit { return .healthy }
+  return .idle(muted: muted)
+}
+// Seconds before an idle microphone is probed again: 30, 60, 120, then every five minutes.
+func idleRetryDelay(attempt: Int) -> TimeInterval {
+  [30, 60, 120, 300][max(0, min(attempt, 3))]
+}
+// How long an unexplained silence lasts before the user is told once.
+let idleWarningAfter: TimeInterval = 300
+struct MicrophoneIdle {
+  var since: Date
+  var attempt = 0
+  var retryAt: Date
+  var muted: Bool
+  // Buffers received when the idle state began; more than this means audio is flowing again.
+  var buffers: Int
+}
+func audioHas(
+  _ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+  scope: AudioObjectPropertyScope, element: UInt32
+) -> Bool {
+  var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
+  return AudioObjectHasProperty(object, &address)
+}
+// False for a device that has gone away or does not report a mute.
+func deviceAlive(_ id: AudioDeviceID) -> Bool {
+  audioNumber(id, kAudioDevicePropertyDeviceIsAlive) != 0
+}
+// The device's own mute switch or a zero input volume. Apps that mute in software never set it,
+// so this explains a silence but never decides one.
+func inputMuted(_ id: AudioDeviceID) -> Bool {
+  let scope = kAudioDevicePropertyScopeInput
+  for element: UInt32 in 0...2 {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyMute, mScope: scope, mElement: element)
+    var value: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    if AudioObjectHasProperty(id, &address),
+      AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr, value != 0
+    {
+      return true
+    }
+  }
+  var volumes: [Float32] = []
+  for element: UInt32 in 0...2 {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyVolumeScalar, mScope: scope, mElement: element)
+    var value: Float32 = 1
+    var size = UInt32(MemoryLayout<Float32>.size)
+    if AudioObjectHasProperty(id, &address),
+      AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr
+    {
+      volumes.append(value)
+    }
+  }
+  return !volumes.isEmpty && volumes.allSatisfy { $0 == 0 }
+}
 // At most three microphone rebuilds in any ten seconds. Refused attempts are not counted, so the
 // monitor's retries rebuild again once the window has passed.
 struct RestartLimiter {
@@ -1690,6 +1761,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   var monitoringTask: Task<Void, Never>?
   var speechSetup: [Task<Void, Never>] = []
   var restarting = false
+  var microphoneIdle: MicrophoneIdle?
+  var idleWarned = false
   var tapInstalled = false
   var microphoneGeneration = 0
   var tapFormat: AVAudioFormat?
@@ -1721,6 +1794,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     let start = Date()
     started = start
     restarts = RestartLimiter()
+    microphoneIdle = nil
+    idleWarned = false
     tracks = [:]
     let mic = try AudioTrack(
       source: "microphone", recordingId: id, directory: directory, start: start)
@@ -2023,7 +2098,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       restartsPaused = false
       emit([
         "type": "recording-status", "recordingId": recordingId,
-        "sources": ["microphone": ["status": "recording", "device": device.identity]],
+        "sources": [
+          "microphone": [
+            "status": microphoneIdle.map { $0.muted ? "muted" : "idle" } ?? "recording",
+            "device": device.identity,
+          ]
+        ],
       ])
     } catch {
       removeMicrophone()
@@ -2040,6 +2120,69 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       ])
     }
   }
+  // A stopped engine or a lost device is rebuilt. A running input that delivers nothing is
+  // reported as muted or idle and probed again later, so a muted microphone is not torn down
+  // every few seconds (and a listen-only webinar is not flooded with restart warnings).
+  func checkMicrophone(_ mic: AudioTrack) {
+    let device = microphoneDevice?.id
+    let health = microphoneHealth(
+      engineRunning: engine?.isRunning == true,
+      deviceAlive: device.map(deviceAlive) ?? true,
+      silentFor: Date().timeIntervalSince(mic.lastBuffer),
+      muted: device.map(inputMuted) ?? false)
+    switch health {
+    case .restart:
+      microphoneIdle = nil
+      restartMicrophone()
+    case .healthy:
+      // Right after a probe the clock restarts. Only a new buffer proves audio is back.
+      guard let idle = microphoneIdle, mic.buffersReceived > idle.buffers else { return }
+      microphoneIdle = nil
+      idleWarned = false
+      emit([
+        "type": "recording-status", "recordingId": recordingId,
+        "sources": ["microphone": ["status": "recording"]],
+      ])
+    case .idle(let muted):
+      let now = Date()
+      guard var idle = microphoneIdle else {
+        microphoneIdle = MicrophoneIdle(
+          since: now, retryAt: now.addingTimeInterval(idleRetryDelay(attempt: 0)), muted: muted,
+          buffers: mic.buffersReceived)
+        reportIdle(muted: muted)
+        return
+      }
+      if idle.muted != muted {
+        idle.muted = muted
+        microphoneIdle = idle
+        reportIdle(muted: muted)
+      }
+      if !muted, !idleWarned, now.timeIntervalSince(idle.since) >= idleWarningAfter {
+        idleWarned = true
+        warning(
+          "No audio from the microphone for five minutes. Check the input in Settings › Recording."
+        )
+      }
+      if now >= idle.retryAt {
+        idle.attempt += 1
+        idle.retryAt = now.addingTimeInterval(idleRetryDelay(attempt: idle.attempt))
+        microphoneIdle = idle
+        restartMicrophone(announce: false)
+      }
+    }
+  }
+  func reportIdle(muted: Bool) {
+    emit([
+      "type": "recording-status", "recordingId": recordingId,
+      "sources": [
+        "microphone": [
+          "status": muted ? "muted" : "idle",
+          "message": muted
+            ? "The microphone is muted." : "No audio from the microphone. Waiting for it.",
+        ]
+      ],
+    ])
+  }
   func startMonitoring() {
     monitoringTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
@@ -2050,9 +2193,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         // A microphone track that can no longer save (disk full) is not restarted in a loop.
         guard let mic = self.tracks["microphone"], !mic.closed else { continue }
-        if self.engine?.isRunning != true || Date().timeIntervalSince(mic.lastBuffer) > 6 {
-          self.restartMicrophone()
-        }
+        self.checkMicrophone(mic)
       }
     }
   }
@@ -2917,6 +3058,21 @@ func captureSelfTest() throws {
   guard allowed == [0, 2, 4, 10, 12, 14, 20, 22, 24, 30] else {
     throw problem("Microphone restarts never resume after the limit.")
   }
+  // A muted or idle microphone is not rebuilt. Only a stopped engine or a lost device is.
+  guard
+    microphoneHealth(engineRunning: false, deviceAlive: true, silentFor: 0, muted: false)
+      == .restart,
+    microphoneHealth(engineRunning: true, deviceAlive: false, silentFor: 0, muted: false)
+      == .restart,
+    microphoneHealth(engineRunning: true, deviceAlive: true, silentFor: 5, muted: true)
+      == .healthy,
+    microphoneHealth(engineRunning: true, deviceAlive: true, silentFor: 7, muted: true)
+      == .idle(muted: true),
+    microphoneHealth(engineRunning: true, deviceAlive: true, silentFor: 600, muted: false)
+      == .idle(muted: false),
+    [0, 1, 2, 3, 9].map({ idleRetryDelay(attempt: $0) }) == [30, 60, 120, 300, 300],
+    !inputMuted(AudioDeviceID(0)), !deviceAlive(AudioDeviceID(0))
+  else { throw problem("The microphone monitor restarts a muted or idle input.") }
   // Meeting detection names the other apps using a microphone, once each, never Stillnote's own
   // capture, and reads the current state without opening an input.
   let own = getpid()
@@ -2935,7 +3091,7 @@ func captureSelfTest() throws {
     hexColor(nil) == nil
   else { throw problem("Calendar colors are not reported as sRGB hex.") }
   emit([
-    "type": "capture-self-test", "status": "passed", "checks": 12,
+    "type": "capture-self-test", "status": "passed", "checks": 13,
     "paddedFrames": 20000, "sampleCount": file.length, "liveAudioInvoked": false,
   ])
 }
