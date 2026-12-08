@@ -53,6 +53,7 @@ const fixed = new Set([
     'Speech Recognition permission is unavailable. Audio is still saved; enable permission and retry transcription later.',
   ),
   msg('The microphone keeps resetting. Check the input device in Settings › Recording.'),
+  msg('Turn on the microphone or meeting audio to record.'),
   msg('Microphone permission denied.'),
   msg('Wait for the transcription retry to finish, then start recording.'),
   msg('Allow Microphone access for Stillnote in System Settings → Privacy & Security.'),
@@ -132,6 +133,14 @@ const shaped = [
         speaker: t(m[1]),
         error: m[2],
       }),
+  ],
+  [
+    /^Meeting audio could not start: (.*) Check Screen & System Audio Recording permission, or turn the microphone on\.$/s,
+    (m, t) =>
+      t(
+        'Meeting audio could not start: {error} Check Screen & System Audio Recording permission, or turn the microphone on.',
+        { error: m[1] },
+      ),
   ],
   [
     /^Microphone restart failed: (.*)\. Retrying in two seconds\.$/s,

@@ -1698,9 +1698,14 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   nonisolated let audioQueue = DispatchQueue(label: "local.stillnote.audio")
   nonisolated let pendingAudio = DispatchGroup()
   func start(
-    locale: String, includeSystem: Bool, directory: URL, id: String, inputDevice: String?,
+    locale: String, includeSystem: Bool, includeMicrophone: Bool = true, directory: URL,
+    id: String, inputDevice: String?,
     context: [String], echoCancellation: String, locales: [String] = []
   ) async throws {
+    // A listen-only recording (no microphone) still needs meeting audio to record anything.
+    guard includeMicrophone || includeSystem else {
+      throw problem("Turn on the microphone or meeting audio to record.")
+    }
     guard engine == nil, started == nil, !isStarting, !stopping else {
       throw problem("Already recording or finishing a recording.")
     }
@@ -1711,9 +1716,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     inputUID = inputDevice
     echoMode = echoCancellation
     defer { if generation == operation { isStarting = false } }
-    guard await AVCaptureDevice.requestAccess(for: .audio) else {
-      throw problem(
-        "Allow Microphone access for Stillnote in System Settings → Privacy & Security.")
+    if includeMicrophone {
+      guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        throw problem(
+          "Allow Microphone access for Stillnote in System Settings → Privacy & Security.")
+      }
     }
     guard generation == operation else { throw CancellationError() }
     try FileManager.default.createDirectory(
@@ -1722,16 +1729,23 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     started = start
     restarts = RestartLimiter()
     tracks = [:]
-    let mic = try AudioTrack(
-      source: "microphone", recordingId: id, directory: directory, start: start)
-    tracks["microphone"] = mic
     let auto = locales.count > 1 && recognitionEngine == "speechTranscriber"
-    mic.preRoll = []
-    let device = try startMicrophone()
-    startMonitoring()
+    var mic: AudioTrack?
+    var device: InputDevice?
+    if includeMicrophone {
+      let track = try AudioTrack(
+        source: "microphone", recordingId: id, directory: directory, start: start)
+      tracks["microphone"] = track
+      track.preRoll = []
+      mic = track
+      device = try startMicrophone()
+      startMonitoring()
+    }
     var systemActive = false
     var sources: [String: [String: Any]] = [
-      "microphone": ["status": "recording", "device": device.identity, "recognition": "starting"],
+      "microphone": device.map {
+        ["status": "recording", "device": $0.identity, "recognition": "starting"]
+      } ?? ["status": "disabled"],
       "system": ["status": includeSystem ? "starting" : "disabled"],
     ]
     if includeSystem {
@@ -1785,6 +1799,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
           await track.speech?.finish()
         }
         sources["system"] = ["status": "unavailable", "message": error.localizedDescription]
+        // Without a microphone there is nothing else to record, so the start fails.
+        if mic == nil {
+          throw problem(
+            "Meeting audio could not start: \(error.localizedDescription) Check Screen & System Audio Recording permission, or turn the microphone on."
+          )
+        }
         // A denial needs the user, not a retry: say what to change and let the app link to it.
         let nsError = error as NSError
         if nsError.domain == SCStreamErrorDomain,
@@ -1806,7 +1826,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     guard generation == operation else { throw CancellationError() }
     echoEnabled = false
-    if systemActive, let system = tracks["system"] {
+    if systemActive, let system = tracks["system"], let mic {
       do {
         echoEnabled = try pairEchoTracks(mic, system, mode: echoMode)
       } catch {
@@ -1814,7 +1834,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         warning("Echo cancellation could not be initialized. Recording continues without it.")
       }
     }
-    sources["microphone"]?["device"] = (microphoneDevice ?? device).identity
+    if let active = microphoneDevice ?? device { sources["microphone"]?["device"] = active.identity }
     emit([
       "type": "started", "recordingId": id, "systemAudio": systemActive, "sources": sources,
       "startedAt": start.timeIntervalSince1970 * 1000,
@@ -3242,6 +3262,7 @@ func command(_ data: Data) {
           try await capture.start(
             locale: obj["locale"] as? String ?? "en-US",
             includeSystem: obj["systemAudio"] as? Bool ?? true,
+            includeMicrophone: obj["microphone"] as? Bool ?? true,
             directory: URL(fileURLWithPath: directory), id: id,
             inputDevice: obj["inputDevice"] as? String, context: contextHints(obj["context"]),
             echoCancellation: obj["echoCancellation"] as? String ?? "auto",

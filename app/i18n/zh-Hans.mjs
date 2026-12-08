@@ -705,6 +705,13 @@ export default {
   'Timed out after 5 minutes. Your notes are unchanged.': '5 分钟后超时，你的笔记没有变化。',
   Today: '今天',
   'Toggle Developer Tools': '切换开发者工具',
+  'Meeting audio could not start: {error} Check Screen & System Audio Recording permission, or turn the microphone on.':
+    '会议音频无法启动：{error} 请检查“屏幕与系统音频录制”权限，或开启麦克风。',
+  'Record my microphone': '录制我的麦克风',
+  'Turn off to only listen, for example in a webinar where you stay muted.':
+    '关闭后只听不录自己，例如在你保持静音的网络研讨会中。',
+  'Keep the microphone or meeting audio on.': '请至少开启麦克风或会议音频之一。',
+  'Turn on the microphone or meeting audio to record.': '请开启麦克风或会议音频后再录制。',
   'Transcribe other apps, like Zoom or Meet, alongside your microphone.':
     '在录麦克风的同时转写其他应用（如 Zoom 或 Meet）的声音。',
   'Transcribed on this Mac.': '在这台 Mac 上转写。',

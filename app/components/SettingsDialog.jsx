@@ -347,6 +347,19 @@ export function SettingsDialog({
             />
             <div className="setting-row">
               <div>
+                <label htmlFor="recordMicrophone">{t('Record my microphone')}</label>
+                <small>
+                  {t('Turn off to only listen, for example in a webinar where you stay muted.')}
+                </small>
+              </div>
+              <Toggle
+                id="recordMicrophone"
+                checked={data.settings.recordMicrophone ?? true}
+                onChange={(v) => guard(() => setting('recordMicrophone', v))}
+              />
+            </div>
+            <div className="setting-row">
+              <div>
                 <label htmlFor="systemAudio">{t('Capture meeting audio')}</label>
                 <small>
                   {t('Transcribe other apps, like Zoom or Meet, alongside your microphone.')}
