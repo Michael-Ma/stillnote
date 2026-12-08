@@ -330,10 +330,42 @@ func schedulerSelfTest() async throws {
 protocol SpeechChannel: AnyObject {
   var errors: Int { get }
   var timeouts: Int { get }
+  // When recognition last produced text, and whether it has failed for good. Channels that
+  // cannot tell keep the defaults (never stalled, never failed).
+  var lastResult: Date { get }
+  var stopped: Bool { get }
   func append(_ buffer: AVAudioPCMBuffer, offset: TimeInterval)
   // The recording jumps ahead (the Mac slept): the next audio starts `seconds` later.
   func skip(_ seconds: TimeInterval)
   func finish() async
+  // The channel is being replaced: finishing it must not warn about a timeout.
+  func abandon()
+}
+
+extension SpeechChannel {
+  var lastResult: Date { Date() }
+  var stopped: Bool { false }
+  func abandon() {}
+}
+
+// At most three recognition restarts per source in ten minutes, at least 20 s apart, so a
+// recognizer that keeps failing does not turn into a rebuild loop.
+func recognitionRestartAllowed(history: [Date], now: Date = Date()) -> Bool {
+  let recent = history.filter { now.timeIntervalSince($0) < 600 }
+  guard recent.count < 3 else { return false }
+  return recent.last.map { now.timeIntervalSince($0) >= 20 } ?? true
+}
+
+// What the recording screen should say about transcription. A failed channel is stopped for
+// good. Sound that has been coming in for a while with no text at all is a stall; a quiet room
+// is not, so a stall needs a sustained stretch of voice-level sound.
+func recognitionHealth(
+  stopped: Bool, sinceResult: TimeInterval, sinceVoice: TimeInterval, voiceStreak: TimeInterval,
+  window: TimeInterval = 30
+) -> String {
+  if stopped { return "failed" }
+  if sinceVoice < 10 && voiceStreak >= window && sinceResult >= window { return "stalled" }
+  return "ready"
 }
 
 var recognitionEngine: String {
@@ -375,6 +407,12 @@ final class ModernSpeechChannel: SpeechChannel {
   var failure: Error?
   var errors = 0
   var timeouts = 0
+  var lastResult = Date()
+  var stopped: Bool { failure != nil }
+  var dropped = 0
+  var warnedDrop = false
+  var abandoned = false
+  func abandon() { abandoned = true }
   var baseOffset: TimeInterval?
   var frames: Int64 = 0
   var pending: [Double: [String: Any]] = [:]
@@ -488,6 +526,7 @@ final class ModernSpeechChannel: SpeechChannel {
     continuation?.finish()
   }
   func receive(_ result: SpeechTranscriber.Result) {
+    lastResult = Date()
     let start = result.range.start.seconds
     let end = CMTimeRangeGetEnd(result.range).seconds
     guard start.isFinite, end.isFinite else { return }
@@ -601,9 +640,17 @@ final class ModernSpeechChannel: SpeechChannel {
     let time = CMTime(value: frames, timescale: CMTimeScale(format.sampleRate))
     frames += Int64(buffer.frameLength)
     if case .dropped = continuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: time)) {
-      failed(
-        problem("Transcription is falling behind; retry from the saved recording after the meeting")
-      )
+      // One lost buffer is a gap in the live text, not the end of transcription. The audio is
+      // saved, and a recognizer that stays stuck is replaced by the stall check.
+      dropped += 1
+      if !warnedDrop {
+        warnedDrop = true
+        emit([
+          "type": "warning", "recordingId": recordingId, "source": source,
+          "message":
+            "Transcription is falling behind. Audio is still being saved; retry transcription from the recording after the meeting.",
+        ])
+      }
     }
   }
   func append(_ buffer: AVAudioPCMBuffer, offset: TimeInterval) {
@@ -674,7 +721,7 @@ final class ModernSpeechChannel: SpeechChannel {
     while !(analysisDone && resultsDone), failure == nil, Date() < deadline {
       try? await Task.sleep(nanoseconds: 50_000_000)
     }
-    if !(analysisDone && resultsDone), failure == nil {
+    if !(analysisDone && resultsDone), failure == nil, !abandoned {
       timeouts += 1
       emit([
         "type": "warning", "recordingId": recordingId, "source": source,
@@ -804,6 +851,9 @@ final class CandidateSpeechChannel: SpeechChannel {
   var warned = false
   var errors: Int { children.reduce(0) { $0 + $1.errors } }
   var timeouts: Int { children.reduce(0) { $0 + $1.timeouts } }
+  var lastResult: Date { children.map(\.lastResult).max() ?? Date() }
+  var stopped: Bool { children.allSatisfy { $0.failure != nil } }
+  func abandon() { for child in children { child.abandon() } }
   func append(_ buffer: AVAudioPCMBuffer, offset: TimeInterval) {
     for child in children { child.append(buffer, offset: offset) }
     for child in children where child.failure != nil && !reported.contains(child.locale) {
@@ -1258,6 +1308,12 @@ final class AudioTrack {
   var silent = false
   var lastSignal = Date()
   var lastBuffer = Date()
+  var lastVoice = Date.distantPast
+  var voiceStreakStart = Date.distantPast
+  var recognitionShown: String?
+  var recognitionRestarts: [Date] = []
+  var restartingRecognition = false
+  var recognitionGaveUp = false
   var padOnNextBuffer = false
   // While a recognizer initializes, retain at most ten seconds for catch-up. The full
   // recording is already on disk and can be transcribed again after capture.
@@ -1345,6 +1401,12 @@ final class AudioTrack {
     sumSquares += squares
     peak = max(peak, localPeak)
     if rms > 0.005 { signalFrames += Int64(buffer.frameLength) }
+    if rms > 0.01 {
+      let now = Date()
+      // A pause of five seconds starts a new stretch of voice.
+      if now.timeIntervalSince(lastVoice) > 5 { voiceStreakStart = now }
+      lastVoice = now
+    }
     if localPeak < 0.003 {
       quietFrames += Int64(buffer.frameLength)
       if quietFrames >= 6 * 16000 { reportSilence() }
@@ -1451,6 +1513,7 @@ final class AudioTrack {
       "sampleCount": writer.frames, "signalSeconds": Double(signalFrames) / 16000,
       "rms": writer.frames > 0 ? sqrt(sumSquares / Double(writer.frames)) : 0, "peak": peak,
       "recognitionErrors": speech?.errors ?? 0, "recognitionTimeouts": speech?.timeouts ?? 0,
+      "recognitionRestarts": recognitionRestarts.count,
       "inputSampleRate": inputFormat?.sampleRate ?? 0, "captureError": captureError ?? "",
     ]
     if source == "microphone", let echo { result["aec"] = echo.stats() }
@@ -1690,6 +1753,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
   var monitoringTask: Task<Void, Never>?
   var speechSetup: [Task<Void, Never>] = []
   var restarting = false
+  var recognitionSetup: (locale: String, locales: [String], context: [String], auto: Bool)?
   var tapInstalled = false
   var microphoneGeneration = 0
   var tapFormat: AVAudioFormat?
@@ -1822,6 +1886,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     ])
     // Audio is already being saved and `started` has been acknowledged. Neither a permission
     // prompt nor model preparation can delay it. Each source initializes independently.
+    recognitionSetup = (locale: locale, locales: locales, context: context, auto: auto)
     for (source, track) in tracks {
       let job = Task { @MainActor [weak self] in
         guard let self, !Task.isCancelled, generation == self.operation else { return }
@@ -2040,6 +2105,84 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
       ])
     }
   }
+  // Tells the app when a source's transcription has stopped or stalled while audio keeps recording.
+  func updateRecognitionStates() {
+    let now = Date()
+    for track in tracks.values {
+      guard let speech = track.speech else { continue }
+      let state = recognitionHealth(
+        stopped: speech.stopped, sinceResult: now.timeIntervalSince(speech.lastResult),
+        sinceVoice: now.timeIntervalSince(track.lastVoice),
+        voiceStreak: track.lastVoice.timeIntervalSince(track.voiceStreakStart))
+      guard state != track.recognitionShown else { continue }
+      track.recognitionShown = state
+      emit([
+        "type": "recording-status", "recordingId": recordingId,
+        "sources": [track.source: ["recognition": state]],
+      ])
+      if state != "ready" {
+        Task { @MainActor [weak self] in await self?.restartRecognition(track) }
+      }
+    }
+  }
+  // Replaces a failed or stalled recognizer with a new one on the same track. It hears audio from
+  // now on; the gap is in the saved audio and comes back with "Retry transcription".
+  func restartRecognition(_ track: AudioTrack) async {
+    guard let setup = recognitionSetup, !stopping, started != nil, !track.closed,
+      !track.restartingRecognition
+    else { return }
+    let now = Date()
+    guard recognitionRestartAllowed(history: track.recognitionRestarts, now: now) else {
+      if !track.recognitionGaveUp {
+        track.recognitionGaveUp = true
+        emit([
+          "type": "warning", "recordingId": recordingId, "source": track.source,
+          "message":
+            "Transcription keeps stopping. Audio is still being saved; retry transcription from the recording after the meeting.",
+        ])
+      }
+      return
+    }
+    track.recognitionRestarts.append(now)
+    track.restartingRecognition = true
+    defer { track.restartingRecognition = false }
+    let generation = operation
+    let id = recordingId
+    let source = track.source
+    if let old = track.speech {
+      track.speech = nil
+      old.abandon()
+      // Finishing can wait on a stuck recognizer; the new one must not.
+      Task { await old.finish() }
+    }
+    track.preRoll = nil
+    emit([
+      "type": "recording-status", "recordingId": id,
+      "sources": [source: ["recognition": "starting"]],
+    ])
+    let wanted = { [weak self] in
+      guard let self else { return false }
+      return generation == self.operation && self.tracks[source] === track && !self.stopping
+    }
+    await attachPrimary(
+      track, keepBuffer: false,
+      make: {
+        try await speechChannel(
+          source: source, locale: setup.locale, recordingId: id, context: setup.context)
+      }, stillWanted: wanted,
+      failed: { error in
+        emit(["type": "warning", "recordingId": id, "message": error.localizedDescription])
+      })
+    if setup.auto, setup.locales.count > 1, #available(macOS 26.0, *) {
+      await attachCandidate(
+        track, locale: setup.locales[1], id: id, context: setup.context, stillWanted: wanted)
+    }
+    track.recognitionShown = nil
+    emit([
+      "type": "recording-status", "recordingId": id,
+      "sources": [source: ["recognition": track.speech != nil ? "ready" : "unavailable"]],
+    ])
+  }
   func startMonitoring() {
     monitoringTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
@@ -2048,6 +2191,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         for track in self.tracks.values where Date().timeIntervalSince(track.lastSignal) >= 6 {
           track.reportSilence()
         }
+        self.updateRecognitionStates()
         // A microphone track that can no longer save (disk full) is not restarted in a loop.
         guard let mic = self.tracks["microphone"], !mic.closed else { continue }
         if self.engine?.isRunning != true || Date().timeIntervalSince(mic.lastBuffer) > 6 {
@@ -2917,6 +3061,25 @@ func captureSelfTest() throws {
   guard allowed == [0, 2, 4, 10, 12, 14, 20, 22, 24, 30] else {
     throw problem("Microphone restarts never resume after the limit.")
   }
+  // A recognizer that keeps failing is restarted a few times, not forever.
+  let base = Date()
+  guard recognitionRestartAllowed(history: [], now: base),
+    !recognitionRestartAllowed(history: [base.addingTimeInterval(-5)], now: base),
+    recognitionRestartAllowed(history: [base.addingTimeInterval(-30)], now: base),
+    !recognitionRestartAllowed(
+      history: [-300.0, -200.0, -100.0].map { base.addingTimeInterval($0) }, now: base),
+    recognitionRestartAllowed(
+      history: [-900.0, -800.0, -700.0].map { base.addingTimeInterval($0) }, now: base)
+  else { throw problem("Recognition restarts are not limited.") }
+  // Transcription state: failed is final, and a stall needs a sustained stretch of sound.
+  guard
+    recognitionHealth(stopped: true, sinceResult: 0, sinceVoice: 0, voiceStreak: 0) == "failed",
+    recognitionHealth(stopped: false, sinceResult: 40, sinceVoice: 2, voiceStreak: 35) == "stalled",
+    recognitionHealth(stopped: false, sinceResult: 40, sinceVoice: 2, voiceStreak: 3) == "ready",
+    recognitionHealth(stopped: false, sinceResult: 400, sinceVoice: 60, voiceStreak: 90)
+      == "ready",
+    recognitionHealth(stopped: false, sinceResult: 5, sinceVoice: 1, voiceStreak: 90) == "ready"
+  else { throw problem("Transcription state is misreported.") }
   // Meeting detection names the other apps using a microphone, once each, never Stillnote's own
   // capture, and reads the current state without opening an input.
   let own = getpid()
@@ -2935,7 +3098,7 @@ func captureSelfTest() throws {
     hexColor(nil) == nil
   else { throw problem("Calendar colors are not reported as sRGB hex.") }
   emit([
-    "type": "capture-self-test", "status": "passed", "checks": 12,
+    "type": "capture-self-test", "status": "passed", "checks": 14,
     "paddedFrames": 20000, "sampleCount": file.length, "liveAudioInvoked": false,
   ])
 }

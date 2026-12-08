@@ -80,6 +80,33 @@ export function CoverageWarning({ meeting, onListen, onRetry, retrying, disabled
   );
 }
 
+// Shown on the main recording screen: audio keeps recording when transcription fails or stalls,
+// so this says so for each source until it recovers.
+export function TranscriptionWarnings({ sources }) {
+  const t = useT();
+  const rows = ['microphone', 'system']
+    .map((source) => ({ source, recognition: sources?.[source]?.recognition }))
+    .filter((row) => row.recognition === 'failed' || row.recognition === 'stalled');
+  if (!rows.length) return null;
+  const message = (source, recognition) => {
+    const name = sourceName(source, t);
+    return recognition === 'failed'
+      ? t('Transcription stopped for {source}. Audio is still being saved.', { source: name })
+      : t('No transcript for {source} although sound is coming in.', { source: name });
+  };
+  return (
+    <div className="capture-warnings" role="status">
+      {rows.map(({ source, recognition }) => {
+        const soft = recognition === 'stalled' ? ' soft' : '';
+        return (
+          <div key={source} className={'capture-warning' + soft}>
+            {message(source, recognition)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 export function CaptureDiagnostics({
   levels: live,
   sources,
@@ -107,13 +134,17 @@ export function CaptureDiagnostics({
         const rms = recent ? Math.max(0, Number(level.rms) || 0) : 0;
         const label = unavailable
           ? t('Unavailable')
-          : starting
-            ? t('Connecting…')
-            : recent
-              ? rms >= 0.005
-                ? t('Signal')
-                : t('Quiet')
-              : t('Waiting');
+          : state?.recognition === 'failed'
+            ? t('Not transcribing')
+            : state?.recognition === 'stalled'
+              ? t('No transcript')
+              : starting
+                ? t('Connecting…')
+                : recent
+                  ? rms >= 0.005
+                    ? t('Signal')
+                    : t('Quiet')
+                  : t('Waiting');
         // Source messages come from the main process in English.
         const message = state?.message ? t(state.message) : '';
         return (
