@@ -20,7 +20,11 @@ import { NoteToolbar, NoteView } from './components/NoteView.jsx';
 import { EnhancePill, RecordPill } from './components/Dock.jsx';
 import { MeetingEndPrompt } from './components/MeetingEndPrompt.jsx';
 import { TranscriptSheet } from './components/TranscriptSheet.jsx';
-import { isCapturing, playableTracks } from './components/RecordingAudio.jsx';
+import {
+  isCapturing,
+  playableTracks,
+  TranscriptionWarnings,
+} from './components/RecordingAudio.jsx';
 import { ChatPanel } from './components/ChatPanel.jsx';
 import { TodoList } from './components/TodoList.jsx';
 import { SettingsDialog } from './components/SettingsDialog.jsx';
@@ -1362,6 +1366,7 @@ function App() {
                   )}
                 </div>
               )}
+              {data.recording && <TranscriptionWarnings sources={data.recording.sources} />}
               {!chatOpen && (
                 <>
                   {meeting && sheet && (

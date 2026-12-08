@@ -678,6 +678,11 @@ export default {
   'System-audio capture stopped while starting.': '系统音频在启动时停止了。',
   'Take notes': '记笔记',
   'Team standup': '团队站会',
+  'Transcription stopped for {source}. Audio is still being saved.':
+    '{source}的转写已停止。音频仍在保存。',
+  'No transcript for {source} although sound is coming in.': '{source}有声音，但没有转写文字。',
+  'Not transcribing': '未在转写',
+  'No transcript': '无转写',
   'The microphone keeps resetting. Check the input device in Settings › Recording.':
     '麦克风不断重置。请在“设置 › 录音”中检查输入设备。',
   'The response did not complete.': '回答没有完成。',
